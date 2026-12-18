@@ -94,31 +94,38 @@ def contact(path, out, every=2.0, cols=6, width=320, start=0.0, end=None):
     end = min(end or info["duration"], info["duration"])
     times = [t for t in frange(start, end - 0.05, every)]
     tmp = Path(tempfile.mkdtemp(prefix="um_contact_"))
-    h = round(width * (info["height"] or 9) / (info["width"] or 16) / 2) * 2
-    # one decoding pass: every-th second from start (fast for clips; long videos use per-frame seeks)
-    if (end - start) / every <= 240 and (end - start) <= 600:
-        ff("-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", path, "-vf", f"fps=1/{every},scale={width}:{h}", tmp / "%04d.png")
-        shots = sorted(tmp.glob("*.png"))
-        tiles = [(start + k * every, Image.open(p).convert("RGB")) for k, p in enumerate(shots) if start + k * every <= end]
-    else:
-        tiles = []
-        for i, t in enumerate(times):
-            p = tmp / f"{i:04d}.png"
-            ff("-ss", f"{t:.3f}", "-i", path, "-frames:v", "1", "-vf", f"scale={width}:{h}", p)
-            if p.exists():
-                tiles.append((t, Image.open(p).convert("RGB")))
-    if not tiles:
-        die("no frames extracted")
-    rows = -(-len(tiles) // cols)
-    sheet = Image.new("RGB", (cols * width, rows * (h + 22)), (12, 14, 18))
-    dr = ImageDraw.Draw(sheet)
-    font = ImageFont.truetype(str(MONO_FONT), 15)
-    for i, (t, im) in enumerate(tiles):
-        x, y = (i % cols) * width, (i // cols) * (h + 22)
-        sheet.paste(im, (x, y + 22))
-        dr.text((x + 6, y + 3), f"{t:6.1f}s", fill=(182, 255, 59), font=font)
-    sheet.save(out)
-    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        h = round(width * (info["height"] or 9) / (info["width"] or 16) / 2) * 2
+        # one decoding pass: every-th second from start (fast for clips; long videos use per-frame seeks)
+        if (end - start) / every <= 240 and (end - start) <= 600:
+            ff("-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", path, "-vf", f"fps=1/{every},scale={width}:{h}", tmp / "%04d.png")
+            shots = sorted(tmp.glob("*.png"))
+            tiles = []
+            for k, p in enumerate(shots):
+                if start + k * every <= end:
+                    with Image.open(p) as _im:
+                        tiles.append((start + k * every, _im.convert("RGB")))
+        else:
+            tiles = []
+            for i, t in enumerate(times):
+                p = tmp / f"{i:04d}.png"
+                ff("-ss", f"{t:.3f}", "-i", path, "-frames:v", "1", "-vf", f"scale={width}:{h}", p)
+                if p.exists():
+                    with Image.open(p) as _im:
+                        tiles.append((t, _im.convert("RGB")))
+        if not tiles:
+            die("no frames extracted")
+        rows = -(-len(tiles) // cols)
+        sheet = Image.new("RGB", (cols * width, rows * (h + 22)), (12, 14, 18))
+        dr = ImageDraw.Draw(sheet)
+        font = ImageFont.truetype(str(MONO_FONT), 15)
+        for i, (t, im) in enumerate(tiles):
+            x, y = (i % cols) * width, (i // cols) * (h + 22)
+            sheet.paste(im, (x, y + 22))
+            dr.text((x + 6, y + 3), f"{t:6.1f}s", fill=(182, 255, 59), font=font)
+        sheet.save(out)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     print(out, f"{len(tiles)} frames, {start:.1f}-{end:.1f}s every {every}s")
 
 
@@ -451,92 +458,96 @@ def compile_edl(edl_path, out, preview=False, keep=False):
         # xfade overlaps segments by the transition length; lengthen each segment by it so every cut lands on the grid
         durs = [d + (trans[k]["duration"] if k < len(trans) else 0.0) for k, d in enumerate(durs)]
     work = Path(tempfile.mkdtemp(prefix="um_video_"))
-    n_titled = sum(1 for s in segs if s.get("title"))
-    idx = 0
-    files = []
-    for i, (seg, dur) in enumerate(zip(segs, durs)):
-        if seg.get("title"):
-            idx += 1
-            seg["index"] = idx
-        t_in = trans[i - 1]["duration"] if i > 0 else 0.0
-        t_out = trans[i]["duration"] if i < len(trans) else 0.0
-        print(f"  segment {i + 1}/{len(segs)}: {'card' if 'card' in seg else Path(seg['clip']).name} {dur:.2f}s")
-        files.append(render_segment(i, seg, edl, work, W, H, fps, dur, t_in, t_out, n_titled))
+    try:
+        n_titled = sum(1 for s in segs if s.get("title"))
+        idx = 0
+        files = []
+        for i, (seg, dur) in enumerate(zip(segs, durs)):
+            if seg.get("title"):
+                idx += 1
+                seg["index"] = idx
+            t_in = trans[i - 1]["duration"] if i > 0 else 0.0
+            t_out = trans[i]["duration"] if i < len(trans) else 0.0
+            print(f"  segment {i + 1}/{len(segs)}: {'card' if 'card' in seg else Path(seg['clip']).name} {dur:.2f}s")
+            files.append(render_segment(i, seg, edl, work, W, H, fps, dur, t_in, t_out, n_titled))
 
-    # join with transitions
-    inputs, graph = [], []
-    for f in files:
-        inputs += ["-i", f]
-    for k in range(len(files)):
-        # xfade needs one timebase and a declared frame rate on both inputs. FFmpeg 7.0/7.1's setpts marks its output
-        # rate unknown (1/0), so fps= declares it again; settb=AVTB comes last because fps= sets 1/fps and concat
-        # (a cut) outputs AVTB, which a later xfade must match
-        graph.append(f"[{k}:v]setpts=PTS-STARTPTS,fps={fps},settb=AVTB[s{k}]")
-    total = durs[0]
-    vlast, alast = "s0", "0:a"
-    for k in range(1, len(files)):
-        d = trans[k - 1]["duration"]
-        if trans[k - 1]["type"] == "cut":
-            graph.append(f"[{vlast}][s{k}]concat=n=2:v=1:a=0[xv{k}]")
-            graph.append(f"[{alast}][{k}:a]concat=n=2:v=0:a=1[xa{k}]")
+        # join with transitions
+        inputs, graph = [], []
+        for f in files:
+            inputs += ["-i", f]
+        for k in range(len(files)):
+            # xfade needs one timebase and a declared frame rate on both inputs. FFmpeg 7.0/7.1's setpts marks its output
+            # rate unknown (1/0), so fps= declares it again; settb=AVTB comes last because fps= sets 1/fps and concat
+            # (a cut) outputs AVTB, which a later xfade must match
+            graph.append(f"[{k}:v]setpts=PTS-STARTPTS,fps={fps},settb=AVTB[s{k}]")
+        total = durs[0]
+        vlast, alast = "s0", "0:a"
+        for k in range(1, len(files)):
+            d = trans[k - 1]["duration"]
+            if trans[k - 1]["type"] == "cut":
+                graph.append(f"[{vlast}][s{k}]concat=n=2:v=1:a=0[xv{k}]")
+                graph.append(f"[{alast}][{k}:a]concat=n=2:v=0:a=1[xa{k}]")
+            else:
+                off = total - d
+                graph.append(f"[{vlast}][s{k}]xfade=transition={trans[k - 1].get('type', 'fade')}:duration={d}:offset={off:.4f}[xv{k}]")
+                graph.append(f"[{alast}][{k}:a]acrossfade=d={d}:c1=tri:c2=tri[xa{k}]")
+            vlast, alast = f"xv{k}", f"xa{k}"
+            total = total + durs[k] - d
+        n = len(files)
+        fade_out = edl.get("fade_out", 0.8)
+        fade_st = max(0.0, total - fade_out)
+        wm = edl.get("watermark")
+        if wm and Path(rel(wm["path"])).exists():
+            from PIL import Image
+            with Image.open(rel(wm["path"])) as _wl:
+                L = _wl.convert("RGBA")
+            s = H / 1080
+            lh = round(wm.get("height", 54) * s)
+            L = L.resize((round(L.width * lh / L.height), lh), Image.LANCZOS)
+            a = L.getchannel("A").point(lambda v: int(v * wm.get("opacity", 0.9)))
+            L.putalpha(a)
+            wpath = work / "wm.png"
+            L.save(wpath)
+            inputs += ["-loop", "1", "-framerate", str(fps), "-t", f"{total:.3f}", "-i", wpath]
+            m = round(wm.get("margin", 40) * s)
+            pos = {"br": f"W-w-{m}:H-h-{m}", "bl": f"{m}:H-h-{m}", "tr": f"W-w-{m}:{m}", "tl": f"{m}:{m}"}[wm.get("corner", "br")]
+            # hide on cards (they carry the logo already)
+            spans, t = [], 0.0
+            for k, seg in enumerate(segs):
+                if "card" in seg or seg.get("watermark") is False:
+                    spans.append((t, t + durs[k]))
+                t += durs[k] - (trans[k]["duration"] if k < len(trans) else 0)
+            en = "+".join(f"between(t,{a0:.2f},{a1:.2f})" for a0, a1 in spans) or "0"
+            graph.append(f"[{vlast}][{n}:v]overlay={pos}:enable='not({en})'[wmv]")
+            vlast = "wmv"
+            n += 1
+        graph.append(f"[{vlast}]fade=t=out:st={fade_st:.3f}:d={fade_out},format=yuv420p[vout]")
+        mix = [alast]
+        for j, fx in enumerate(edl.get("sfx", [])):   # one-shot sounds on the final timeline: {"path", "at", "volume"}
+            if not Path(rel(fx["path"])).exists():
+                continue
+            inputs += ["-i", rel(fx["path"])]
+            ms = int(float(fx.get("at", 0)) * 1000)
+            graph.append(f"[{n}:a]aresample=48000,aformat=channel_layouts=stereo,volume={fx.get('volume', 0.8)},adelay={ms}|{ms}[fx{j}]")
+            mix.append(f"fx{j}")
+            n += 1
+        if len(mix) > 1:
+            graph.append("".join(f"[{m}]" for m in mix) + f"amix=inputs={len(mix)}:duration=first:normalize=0[sfxmix]")
+            alast = "sfxmix"
+        music = edl.get("music")
+        if music and Path(rel(music["path"])).exists():
+            inputs += ["-ss", str(music.get("start", 0)), "-i", rel(music["path"])]
+            graph.append(f"[{n}:a]aresample=48000,aformat=channel_layouts=stereo,volume={music.get('volume', 0.8)},"
+                         f"afade=t=in:d={music.get('fade_in', 0.2)},atrim=0:{total:.3f}[mus]")
+            graph.append(f"[{alast}][mus]amix=inputs=2:duration=first:normalize=0,afade=t=out:st={fade_st:.3f}:d={fade_out},alimiter=limit=0.95[aout]")
         else:
-            off = total - d
-            graph.append(f"[{vlast}][s{k}]xfade=transition={trans[k - 1].get('type', 'fade')}:duration={d}:offset={off:.4f}[xv{k}]")
-            graph.append(f"[{alast}][{k}:a]acrossfade=d={d}:c1=tri:c2=tri[xa{k}]")
-        vlast, alast = f"xv{k}", f"xa{k}"
-        total = total + durs[k] - d
-    n = len(files)
-    fade_out = edl.get("fade_out", 0.8)
-    wm = edl.get("watermark")
-    if wm and Path(rel(wm["path"])).exists():
-        from PIL import Image
-        L = Image.open(rel(wm["path"])).convert("RGBA")
-        s = H / 1080
-        lh = round(wm.get("height", 54) * s)
-        L = L.resize((round(L.width * lh / L.height), lh), Image.LANCZOS)
-        a = L.getchannel("A").point(lambda v: int(v * wm.get("opacity", 0.9)))
-        L.putalpha(a)
-        wpath = work / "wm.png"
-        L.save(wpath)
-        inputs += ["-loop", "1", "-framerate", str(fps), "-t", f"{total:.3f}", "-i", wpath]
-        m = round(wm.get("margin", 40) * s)
-        pos = {"br": f"W-w-{m}:H-h-{m}", "bl": f"{m}:H-h-{m}", "tr": f"W-w-{m}:{m}", "tl": f"{m}:{m}"}[wm.get("corner", "br")]
-        # hide on cards (they carry the logo already)
-        spans, t = [], 0.0
-        for k, seg in enumerate(segs):
-            if "card" in seg or seg.get("watermark") is False:
-                spans.append((t, t + durs[k]))
-            t += durs[k] - (trans[k]["duration"] if k < len(trans) else 0)
-        en = "+".join(f"between(t,{a0:.2f},{a1:.2f})" for a0, a1 in spans) or "0"
-        graph.append(f"[{vlast}][{n}:v]overlay={pos}:enable='not({en})'[wmv]")
-        vlast = "wmv"
-        n += 1
-    graph.append(f"[{vlast}]fade=t=out:st={total - fade_out:.3f}:d={fade_out},format=yuv420p[vout]")
-    mix = [alast]
-    for j, fx in enumerate(edl.get("sfx", [])):   # one-shot sounds on the final timeline: {"path", "at", "volume"}
-        if not Path(rel(fx["path"])).exists():
-            continue
-        inputs += ["-i", rel(fx["path"])]
-        ms = int(float(fx.get("at", 0)) * 1000)
-        graph.append(f"[{n}:a]aresample=48000,aformat=channel_layouts=stereo,volume={fx.get('volume', 0.8)},adelay={ms}|{ms}[fx{j}]")
-        mix.append(f"fx{j}")
-        n += 1
-    if len(mix) > 1:
-        graph.append("".join(f"[{m}]" for m in mix) + f"amix=inputs={len(mix)}:duration=first:normalize=0[sfxmix]")
-        alast = "sfxmix"
-    music = edl.get("music")
-    if music and Path(rel(music["path"])).exists():
-        inputs += ["-ss", str(music.get("start", 0)), "-i", rel(music["path"])]
-        graph.append(f"[{n}:a]aresample=48000,aformat=channel_layouts=stereo,volume={music.get('volume', 0.8)},"
-                     f"afade=t=in:d={music.get('fade_in', 0.2)},atrim=0:{total:.3f}[mus]")
-        graph.append(f"[{alast}][mus]amix=inputs=2:duration=first:normalize=0,afade=t=out:st={total - fade_out:.3f}:d={fade_out},alimiter=limit=0.95[aout]")
-    else:
-        graph.append(f"[{alast}]afade=t=out:st={total - fade_out:.3f}:d={fade_out},alimiter=limit=0.95[aout]")
-    enc = ["-c:v", "libx264", "-preset", "veryfast" if preview else "slow", "-crf", "23" if preview else "18", "-pix_fmt", "yuv420p",
-           "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
-    ff(*inputs, "-filter_complex", ";".join(graph), "-map", "[vout]", "-map", "[aout]", "-t", f"{total:.3f}", *enc, out)
-    if not keep:
-        shutil.rmtree(work, ignore_errors=True)
+            graph.append(f"[{alast}]afade=t=out:st={fade_st:.3f}:d={fade_out},alimiter=limit=0.95[aout]")
+        enc = ["-c:v", "libx264", "-preset", "veryfast" if preview else "slow", "-crf", "23" if preview else "18", "-pix_fmt", "yuv420p",
+               "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+        ff(*inputs, "-filter_complex", ";".join(graph), "-map", "[vout]", "-map", "[aout]", "-t", f"{total:.3f}", *enc, out)
+    finally:
+        if not keep:
+            shutil.rmtree(work, ignore_errors=True)
     print(f"wrote {out}  ({total:.2f}s, {W}x{H}@{fps})")
 
 

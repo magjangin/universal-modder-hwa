@@ -501,7 +501,7 @@ def main(a):
             if not cands:
                 die(f"no note {a.note!r} in {root}")
             p = cands[0]
-        print(p.read_text(encoding="utf-8"))
+        print(p.read_text(encoding="utf-8", errors="replace"))
         return
     if c == "new":
         root = Path(a.root) if a.root else local_root()

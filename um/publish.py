@@ -139,7 +139,7 @@ def check(mod: str, game: str | None = None) -> int:
             warns.append(f"large engine archive ({f.stat().st_size >> 20} MB): {rel} - make sure it holds only your own assets")
         if f.suffix.lower() in TEXT_EXT or f.name in (".env",):
             try:
-                txt = f.read_text(errors="replace")
+                txt = f.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
             for label, rx in SECRET_PATTERNS:

@@ -80,12 +80,17 @@ def render(glb: str, out_dir: str, preset: str = "aoe2", canvas="200", length: f
         ground_y = h * 0.92          # side view: stand on the bottom of the frame
     if ground_y is not None:
         cfg["ground_y"] = ground_y
+    blender = blender_bin()
     script = Path(__file__).parent / "blender" / "render_sprites.py"
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+    with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as f:
         json.dump(cfg, f)
-    n = sum(a["frames"] for a in cfg["anims"].values()) * cam["headings"] * (2 if shadows else 1)
-    print(f"rendering {n} images with Blender ({engine}, {samples} samples) -> {out}")
-    r = subprocess.run([blender_bin(), "-b", "--python", str(script), "--", f.name], capture_output=True, **text_utf8())
+        cfg_path = f.name
+    try:
+        n = sum(a["frames"] for a in cfg["anims"].values()) * cam["headings"] * (2 if shadows else 1)
+        print(f"rendering {n} images with Blender ({engine}, {samples} samples) -> {out}")
+        r = subprocess.run([blender, "-b", "--python", str(script), "--", cfg_path], capture_output=True, **text_utf8())
+    finally:
+        Path(cfg_path).unlink(missing_ok=True)
     done = [l for l in r.stdout.splitlines() if l.startswith("UM_RENDER_DONE")]
     if r.returncode or not done:
         die("Blender failed:\n" + (r.stderr or r.stdout)[-3000:])

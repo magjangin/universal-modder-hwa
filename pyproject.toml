@@ -1,6 +1,6 @@
 [project]
 name = "universal-modder-hwa"
-version = "0.2.0"
+version = "0.2.2"
 description = "Tools and a shared knowledge base for AI agents that mod games: engine scanner, local ComfyUI images, sprite and 3D-to-sprite pipelines, window capture and input on Windows, showcase video editing, field notes."
 readme = "README.md"
 license = "MIT"

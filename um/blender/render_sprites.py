@@ -20,7 +20,8 @@ import sys
 import bpy
 from mathutils import Euler, Vector
 
-cfg = json.load(open(sys.argv[sys.argv.index("--") + 1]))
+with open(sys.argv[sys.argv.index("--") + 1], encoding="utf-8") as _cfg_fh:
+    cfg = json.load(_cfg_fh)
 canvas = cfg.get("canvas", 200)
 CW, CH = (canvas, canvas) if isinstance(canvas, int) else canvas
 cam_cfg = cfg.get("camera", {})

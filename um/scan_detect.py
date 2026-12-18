@@ -187,7 +187,7 @@ def detect(ix: Index) -> tuple[list[tuple[str, int, list[str], dict]], dict]:
         info = f"{dd}/app.info" if dd else None
         if info and info in ix.files:
             try:
-                company, product = (ix.path(info).read_text(errors="replace").splitlines() + ["", ""])[:2]
+                company, product = (ix.path(info).read_text(encoding="utf-8", errors="replace").splitlines() + ["", ""])[:2]
                 det.update(company=company, product=product)
             except OSError:
                 pass
@@ -268,13 +268,14 @@ def detect(ix: Index) -> tuple[list[tuple[str, int, list[str], dict]], dict]:
     managed = []
     sizes: dict[str, int] = {}
     for e in exes:
-        info = pe_info(ix.path(e))
+        p = ix.path(e)
+        info = pe_info(p)
         if info:
             facts.setdefault("executables", {})[e] = info
             if info["managed"]:
                 managed.append(e)
         try:
-            sizes[e] = ix.path(e).stat().st_size
+            sizes[e] = p.stat().st_size
         except OSError:
             pass
     if xna or ix.has("content/*.xnb"):

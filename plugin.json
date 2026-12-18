@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "universal-modder-hwa",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "description": "Mod almost any game you own with an AI agent (Antigravity / Claude Code): engine recon, reverse engineering, sprite and 3D-to-sprite pipelines, in-game testing, showcase videos, and a shared knowledge base. Unofficial fork of rehan-remade/universal-modder without fal; not the original repository.",
   "author": {
     "name": "magjangin",

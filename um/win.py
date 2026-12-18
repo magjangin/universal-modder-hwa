@@ -118,7 +118,11 @@ def download_ffmpeg(z: Path):
     """Download the ffmpeg zip to z and check its SHA-256 before anything is extracted."""
     want = ffmpeg_sha256()
     print("downloading", FFMPEG_URL)
-    urllib.request.urlretrieve(FFMPEG_URL, z)
+    try:
+        urllib.request.urlretrieve(FFMPEG_URL, z)
+    except BaseException:
+        z.unlink(missing_ok=True)
+        raise
     h = hashlib.sha256()
     with open(z, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
@@ -151,7 +155,7 @@ def setup(args=None):
     out = subprocess.run([ff, "-hide_banner", "-filters"], capture_output=True, **text_utf8()).stdout
     print("ffmpeg", ff, "(gfxcapture ok)" if " gfxcapture " in out else "(WARNING: no gfxcapture in this build)")
     enc = pick_encoder(ff)
-    (d / "config.json").write_text(json.dumps(dict(encoder=enc)))
+    (d / "config.json").write_text(json.dumps(dict(encoder=enc)), encoding="utf-8")
     print("encoder", enc)
 
 
@@ -167,7 +171,7 @@ def pick_encoder(ff: str) -> str:
 
 def encoder() -> str:
     try:
-        return json.loads((local_appdata() / "config.json").read_text())["encoder"]
+        return json.loads((local_appdata() / "config.json").read_text(encoding="utf-8"))["encoder"]
     except (OSError, KeyError, ValueError):
         return "libx264"
 
@@ -338,7 +342,7 @@ class Recorder:
         exe = _exe_name(exe) if exe else exe
         self.exe, self.hwnd, self.title, self.fps, self.audio_on, self.crop, self.max_width, self.cq = exe, hwnd, title, fps, audio, crop, max_width, cq
         self.base = to_win(Path(out).resolve()) if is_wsl() and not (len(out) > 1 and out[1] == ":") else out
-        self.video = self.audio = None
+        self.video = self.audio = self._log_fh = None
 
     def start(self):
         ff = ffmpeg_win()
@@ -368,9 +372,15 @@ class Recorder:
                 t_audio = time.time()
         self.t_video = time.time()
         self.log = Path(to_posix(self.base + ".ffmpeg.log"))
-        self.video = subprocess.Popen([ff, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", _source(self.exe, self.hwnd, self.title, crop=self.crop),
-                                       "-vf", ",".join(vf), *codec, "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_range", "tv", "-flush_packets", "1", self.base + ".mkv"],
-                                      stdin=subprocess.PIPE, stderr=open(self.log, "w"))
+        self._log_fh = open(self.log, "w", encoding="utf-8", errors="replace")
+        try:
+            self.video = subprocess.Popen([ff, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", _source(self.exe, self.hwnd, self.title, crop=self.crop),
+                                           "-vf", ",".join(vf), *codec, "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_range", "tv", "-flush_packets", "1", self.base + ".mkv"],
+                                          stdin=subprocess.PIPE, stderr=self._log_fh)
+        except BaseException:
+            self._log_fh.close()
+            self._log_fh = None
+            raise
         self.t_audio = t_audio
         return self
 
@@ -387,6 +397,9 @@ class Recorder:
             except subprocess.TimeoutExpired:
                 print("ffmpeg ignored q; killing it", file=sys.stderr)
                 self.video.kill()
+        if self._log_fh is not None:
+            self._log_fh.close()
+            self._log_fh = None
         meta = dict(video=self.base + ".mkv")
         if self.audio:
             try:
@@ -397,10 +410,10 @@ class Recorder:
                 self.audio.kill()
             meta.update(self.header, audio=self.base + ".audio.raw", audio_offset_s=round(self.t_video - self.t_audio + self.STARTUP, 3))
         path = Path(to_posix(self.base + ".json"))
-        path.write_text(json.dumps(meta, indent=1))
+        path.write_text(json.dumps(meta, indent=1), encoding="utf-8")
         mkv = Path(to_posix(self.base + ".mkv"))
         if not mkv.exists() or mkv.stat().st_size == 0:
-            err = self.log.read_text(errors="replace").strip()[-600:] if self.log.exists() else ""
+            err = self.log.read_text(encoding="utf-8", errors="replace").strip()[-600:] if self.log.exists() else ""
             print("WARNING: no video frames were captured. gfxcapture only delivers a frame when the window redraws: a game "
                   "that is paused, minimized or showing a static menu produces nothing (and ffmpeg can't react to 'q' until a "
                   "frame arrives). Record while the game is actively rendering." + (f"\nffmpeg: {err}" if err else ""), file=sys.stderr)

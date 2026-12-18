@@ -172,7 +172,7 @@ def epic_games() -> list[dict]:
     if base:
         for item in (base / "Epic/EpicGamesLauncher/Data/Manifests").glob("*.item"):
             try:
-                d = json.loads(item.read_text(errors="replace"))
+                d = json.loads(item.read_text(encoding="utf-8", errors="replace"))
             except (json.JSONDecodeError, OSError):
                 continue
             p = to_posix(d.get("InstallLocation", ""))
@@ -199,8 +199,9 @@ def all_games() -> list[dict]:
 def resolve_game(query: str) -> dict:
     p = Path(to_posix(query)).expanduser()
     if p.is_dir():
+        target = p.resolve()
         for g in all_games():
-            if Path(g["path"]).resolve() == p.resolve():
+            if Path(g["path"]).resolve() == target:
                 return g
         return dict(store=None, appid=None, name=p.name, path=str(p))
     q = re.sub(r"[^a-z0-9]", "", query.lower())
